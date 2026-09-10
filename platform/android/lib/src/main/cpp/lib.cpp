@@ -191,7 +191,14 @@ extern "C" JNIEXPORT jboolean JNICALL Java_com_adguard_trusttunnel_VpnClient_sta
     }
     auto ctx = (VpnCtx *) native_ptr;
 
-    auto error = ctx->get_native_client().connect(ag::TrustTunnelClient::UseTunnelFd{ag::AutoFd::adopt_fd(tun_fd)});
+    // VPN4TV: a negative descriptor means "no TUN" — the config carries a
+    // [listener.socks] and the client runs as a local SOCKS5 proxy. The SOCKS
+    // listener is only built for AutoSetup (see TrustTunnelClient::make_socks_listener),
+    // so the fd variant must not be used for it. Upstream's Android app never
+    // takes this path; ours does (the bridge under sing-box).
+    auto error = tun_fd < 0
+            ? ctx->get_native_client().connect(ag::TrustTunnelClient::AutoSetup{})
+            : ctx->get_native_client().connect(ag::TrustTunnelClient::UseTunnelFd{ag::AutoFd::adopt_fd(tun_fd)});
     if (error) {
         errlog(g_logger, "Failed to connect: {}", error->pretty_str());
         return (jboolean) false;
