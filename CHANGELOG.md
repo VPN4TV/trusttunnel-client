@@ -17,6 +17,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ### Fixed
 
 - Fixed a crash in the location pinger when an in-progress HTTP/3 ping connection is torn down while the network is unavailable.
+- Fixed the HTTP/3 upstream storing pointers to already destroyed strings in
+  `VpnError`, which made the reported disconnect error text point to freed
+  memory; the QUIC error code and the `input()` error are now logged at `INFO`
+  instead of being reported in the error text.
 
 ### Security
 
