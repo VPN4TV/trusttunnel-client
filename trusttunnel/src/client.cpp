@@ -294,6 +294,12 @@ Error<TrustTunnelClient::ConnectResultError> TrustTunnelClient::connect_to_serve
                             .anti_dpi = m_config.location.anti_dpi,
                     },
     };
+#ifdef __ANDROID__
+    // On Android the client is a bridge that lives as long as the app's VPN: a first connect that
+    // fails (the network not up yet at boot, the endpoint briefly down) goes on as a recovery, with
+    // its backoff, instead of a dead client after five quick attempts. Fatal errors still stop it.
+    parameters.retry_info.policy = VPN_CRP_FALL_INTO_RECOVERY;
+#endif
 
     {
         VpnError err = vpn_connect(m_vpn, &parameters);
