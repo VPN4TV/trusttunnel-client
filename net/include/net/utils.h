@@ -34,6 +34,12 @@ struct SocketProtectEvent {
     int result;           // FILLED BY HANDLER: operation result (0 in case of success)
 };
 
+/** Protects a socket a ping opens (see `LocationsPingerInfo::protect_handler`). Unset: `func` is null. */
+struct PingProtectHandler {
+    void (*func)(void *arg, SocketProtectEvent *event);
+    void *arg;
+};
+
 struct CertVerifyCtx {
     X509 *cert = nullptr;
     STACK_OF(X509) *chain = nullptr;

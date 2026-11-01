@@ -283,6 +283,13 @@ static bool is_fatal_error(const void *ctx, void *data) {
             || is_fatal_error_code(vpn->pending_error.value_or(VpnError{}).code);
 }
 
+// A ping's sockets go through the handler that protects the endpoint connections' own sockets:
+// with a hand-off, a ping's socket becomes the endpoint connection.
+static void protect_ping_socket(void *arg, SocketProtectEvent *event) {
+    auto *vpn = (Vpn *) arg;
+    vpn->handler.func(vpn->handler.arg, VPN_EVENT_PROTECT_SOCKET, event);
+}
+
 static void run_ping(void *ctx, void *) {
     Vpn *vpn = (Vpn *) ctx;
     log_vpn(vpn, trace, "...");
@@ -301,6 +308,7 @@ static void run_ping(void *ctx, void *) {
             .handoff = true,
             .quic_max_idle_timeout_ms = quic_max_idle_timeout,
             .quic_version = 0,
+            .protect_handler = {&protect_ping_socket, vpn},
     };
 
     // Speed up recovery if we have already connected through a relay by pinging through the relay in parallel.

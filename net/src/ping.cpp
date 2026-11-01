@@ -119,6 +119,8 @@ struct Ping {
     uint32_t quic_version;
 
     int minimum_round_timeout_ms;
+
+    PingProtectHandler protect_handler;
 };
 
 // clang-format off
@@ -576,6 +578,7 @@ Ping *ping_start(const PingInfo *info, PingHandler handler) {
     self->id = info->id ? std::string{info->id} : AG_FMT("{}", next_id++);
     self->loop = info->loop;
     self->handler = handler;
+    self->protect_handler = info->protect_handler;
     self->anti_dpi = info->anti_dpi;
 #ifndef DISABLE_HTTP3
     self->main_protocol = info->main_protocol;
@@ -722,6 +725,16 @@ void conn_protect_socket(PingConn *conn, SocketProtectEvent *event) {
 #ifndef __ANDROID__
     if (conn->bound_if == 0 && vpn_network_manager_get_tunnel_active()) {
         event->result = -1;
+        return;
+    }
+#else  // #ifndef __ANDROID__
+    // An application that stays inside its own VPN protects the socket there. A hand-off passes this
+    // very socket on as the endpoint connection, so an unprotected one would go into the tunnel.
+    if (conn->bound_if == 0 && conn->ping->protect_handler.func != nullptr) {
+        conn->ping->protect_handler.func(conn->ping->protect_handler.arg, event);
+        if (event->result != 0) {
+            log_conn(conn->ping, conn, dbg, "Ping socket not protected by the application's VPN");
+        }
         return;
     }
 #endif // #ifndef __ANDROID__

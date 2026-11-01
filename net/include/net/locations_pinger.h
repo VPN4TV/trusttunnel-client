@@ -40,6 +40,11 @@ typedef struct {
     const VpnRelay *relay_parallel;    // Ping through this relay in parallel with normal pings.
     uint32_t quic_max_idle_timeout_ms; // QUIC connection max idle timeout. Set `0` to use the default.
     uint32_t quic_version;             // QUIC version. Set `0` to use the default.
+    // [Android] Called with a `SocketProtectEvent` for each socket a ping opens without an outbound
+    // interface, before it connects. Optional. An application that stays inside its own VPN protects
+    // the socket there: a hand-off passes that very socket on as the endpoint connection, which would
+    // otherwise go into the tunnel once it is up.
+    PingProtectHandler protect_handler;
 } LocationsPingerInfo;
 
 typedef struct {
