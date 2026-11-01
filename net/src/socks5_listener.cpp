@@ -1,5 +1,7 @@
 #include <cassert>
+#include <cstring>
 #include <list>
+#include <optional>
 
 #include <event2/listener.h>
 #include <event2/util.h>
@@ -12,6 +14,7 @@
 #include "net/socks5_listener.h"
 #include "net/tcp_socket.h"
 #include "net/utils.h"
+#include "own_udp_source.h"
 #include "vpn/utils.h"
 
 static const char *conn_proto_to_str(int p) {
@@ -184,6 +187,18 @@ struct UdpRelay {
     ag::DeclPtr<khash_t(connections_by_addr), kh_destroy_connections_by_addr> connections_by_addr;
     std::vector<uint8_t> packet_buffer;
     SocketArg *event_arg;
+    // Whom the relay takes datagrams from (see `ag::Socks5UdpClientPolicy`)
+    ag::Socks5UdpClientPolicy policy = ag::S5UCP_FIRST_SOURCE;
+    // The source the request named, if it named one: the whole address, or just the port
+    std::optional<ag::SocketAddress> wanted_source;
+    uint16_t wanted_port = 0;
+    // The one source the relay takes datagrams from, once known (the first-source policies)
+    std::optional<ag::SocketAddress> client;
+    // Datagrams dropped for coming from anybody but the client, and malformed ones
+    size_t foreign_datagrams = 0;
+    size_t malformed_datagrams = 0;
+    // Sources that were not sockets of this process; past a limit nobody new is checked
+    size_t failed_owner_checks = 0;
 };
 
 KHASH_MAP_INIT_INT(udp_relays_by_id, UdpRelay *) // NOLINT(hicpp-use-auto,modernize-use-auto)
@@ -882,9 +897,25 @@ static void handle_udp_read(Socks5Listener *listener, Connection *conn, const ui
     }
 }
 
-static EventPtr create_udp_event(Socks5Listener *listener, Connection *conn) {
-    sa_family_t saf = listener->config.listen_address.c_sockaddr()->sa_family;
-    SocketAddress sa;
+// The address with an IPv4-mapped IPv6 address turned into plain IPv4
+static SocketAddress unmapped(const SocketAddress &addr) {
+    return addr.is_ipv4_mapped() ? addr.socket_family_cast(AF_INET) : addr;
+}
+
+// Both are unmapped
+static bool same_host(const SocketAddress &a, const SocketAddress &b) {
+    Uint8View x = a.addr();
+    Uint8View y = b.addr();
+    return x.size() == y.size() && 0 == memcmp(x.data(), y.data(), x.size());
+}
+
+static bool same_endpoint(const SocketAddress &a, const SocketAddress &b) {
+    return a.port() == b.port() && same_host(a, b);
+}
+
+// `bind_address` is a loopback address with port 0: the system picks a random free port
+static EventPtr create_udp_event(Socks5Listener *listener, Connection *conn, const SocketAddress &bind_address) {
+    sa_family_t saf = bind_address.c_sockaddr()->sa_family;
     std::unique_ptr<SocketArg> arg;
 
     evutil_socket_t fd = socket(saf, SOCK_DGRAM, 0);
@@ -909,26 +940,11 @@ static EventPtr create_udp_event(Socks5Listener *listener, Connection *conn) {
                 evutil_socket_error_to_string(err), err);
     }
 
-    if (evutil_make_listen_socket_reuseable(fd) != 0) {
-        int err = evutil_socket_geterror(fd);
-        errlog(g_logger, "Failed to make reusable: {} ({})", evutil_socket_error_to_string(err), err);
-        goto fail;
-    }
+    // No SO_REUSEADDR here, unlike on the TCP listener: on a UDP socket it would let a socket of another
+    // program bind the very same address and port (Linux checks no owner for that) and take the client's
+    // datagrams, or pass for a socket of ours.
 
-    if (saf == AF_INET6) {
-        r = make_fd_dual_stack(fd);
-        if (r != 0) {
-            int err = evutil_socket_geterror(fd);
-            errlog(g_logger, "Failed to make socket for UDP traffic dual-stack: {} ({})",
-                    evutil_socket_error_to_string(err), err);
-            goto fail;
-        }
-    }
-
-    sa = listener->config.listen_address;
-    sa.set_port(0);
-
-    if (0 != bind(fd, sa.c_sockaddr(), sa.c_socklen())) {
+    if (0 != bind(fd, bind_address.c_sockaddr(), bind_address.c_socklen())) {
         int err = evutil_socket_geterror(fd);
         errlog(g_logger, "Failed to bind socket for UDP traffic: {} ({})", evutil_socket_error_to_string(err), err);
         goto fail;
@@ -956,62 +972,94 @@ fail:
     return nullptr;
 }
 
+// RFC 1928, section 7: DST.ADDR and DST.PORT of the request name the address the client will send from.
+// Only a concrete loopback address with a port is taken for that. A client that does not know yet sends
+// zeros, and sing-box writes there the destination of its first datagram, mapped to a loopback or an
+// unspecified address, with the port zeroed: taking that for the source would lock sing-box out of its own
+// association.
+static void take_wanted_source(UdpRelay *relay, const Socks5ConnectionAddress &requested) {
+    if (requested.type != S5CAT_SOCKADDR || !requested.ip.valid() || requested.ip.port() == 0) {
+        return;
+    }
+    SocketAddress addr = unmapped(requested.ip);
+    if (addr.is_loopback()) {
+        relay->wanted_source = addr;
+        relay->wanted_port = addr.port();
+    } else if (addr.is_any()) {
+        relay->wanted_port = addr.port();
+    }
+}
+
+static std::string describe_udp_client(const UdpRelay *relay) {
+    std::string who;
+    if (relay->wanted_source.has_value()) {
+        who = relay->wanted_source->str();
+    } else if (relay->wanted_port != 0) {
+        who = AG_FMT("the loopback source on port {}", relay->wanted_port);
+    } else if (relay->policy == S5UCP_OWN_PROCESS) {
+        who = "loopback sources";
+    } else {
+        who = "the first loopback source";
+    }
+    if (relay->policy != S5UCP_FIRST_SOURCE) {
+        who += " (sockets of this process only)";
+    }
+    return who;
+}
+
 static bool complete_udp_association(Socks5Listener *listener, Connection *conn) {
-    EventPtr udp_event = create_udp_event(listener, conn);
+    // The relay goes on the listener address the client reached, and only if that is a loopback one: a
+    // datagram carries no password, and the client binding below can only tell local programs apart.
+    SocketAddress relay_address = unmapped(local_socket_address_from_fd(tcp_socket_get_fd(conn->socket.get())));
+    Socks5ReplyStatus status = S5RS_SUCCEEDED;
+    EventPtr udp_event;
+    if (!relay_address.valid() || !relay_address.is_loopback()) {
+        log_conn(listener, conn->id, conn->proto, dbg,
+                "UDP association refused: the client came over {}, not the loopback", relay_address);
+        status = S5RS_CONNECTION_NOT_ALLOWED_BY_RULESET;
+    } else {
+        relay_address.set_port(0);
+        udp_event = create_udp_event(listener, conn, relay_address);
+        if (udp_event == nullptr) {
+            status = S5RS_SOCKS_SERVER_FAILURE;
+        }
+    }
     SocketAddress bound_addr =
             (udp_event != nullptr) ? local_socket_address_from_fd(event_get_fd(udp_event.get())) : SocketAddress{};
 
-    Socks5AddressType atyp = socks_atyp_by_addr(&conn->addr.dst);
-    if (bound_addr.is_ipv4()) {
-        atyp = S5AT_IPV4;
-    } else if (bound_addr.is_ipv6()) {
-        atyp = S5AT_IPV6;
-    }
-
-    constexpr size_t REPLY_BUFFER_SIZE = 32;
-    uint8_t reply_data[REPLY_BUFFER_SIZE];
-    size_t reply_size = sizeof(Socks5Reply);
-    switch (atyp) {
-    case S5AT_IPV4:
-        reply_size += IPV4_ADDR_SIZE;
-        break;
-    case S5AT_IPV6:
-        reply_size += IPV6_ADDR_SIZE;
-        break;
-    default:
-        assert(0);
-        break;
-    }
-    reply_size += 2;
+    Socks5AddressType atyp = (bound_addr.valid() && !bound_addr.is_ipv4()) ? S5AT_IPV6 : S5AT_IPV4;
+    uint8_t reply_data[sizeof(Socks5Reply) + IPV6_ADDR_SIZE + 2] = {};
+    size_t reply_size = sizeof(Socks5Reply) + ((atyp == S5AT_IPV4) ? IPV4_ADDR_SIZE : IPV6_ADDR_SIZE) + 2;
 
     Socks5Reply *reply = (Socks5Reply *) reply_data;
     reply->ver = SOCKS5_VER;
-    reply->rep = (udp_event != nullptr) ? S5LCR_SUCCESS : S5LCR_REJECT;
+    reply->rep = status;
     reply->rsv = 0;
     reply->atyp = atyp;
-
-    uint16_t port = htons(bound_addr.port());
-    if (!bound_addr.valid()) {
-        if (atyp == S5AT_IPV4) {
-            uint32_t ip = htonl(INADDR_LOOPBACK);
-            memcpy(reply->bnd_addr, &ip, IPV4_ADDR_SIZE);
-        } else {
-            memcpy(reply->bnd_addr, &in6addr_loopback, IPV6_ADDR_SIZE);
-        }
-    } else {
+    if (bound_addr.valid()) {
+        // Zeros otherwise
         auto addr = bound_addr.addr();
+        uint16_t port = htons(bound_addr.port());
         memcpy(reply->bnd_addr, addr.data(), addr.size());
         memcpy(reply->bnd_addr + addr.size(), &port, 2);
     }
 
     bool has_event = udp_event != nullptr;
+    UdpRelay *relay = nullptr;
     if (has_event) {
         assert(kh_end(listener->udp_relays) == kh_get(udp_relays_by_id, listener->udp_relays.get(), conn->id));
-        auto *relay = new UdpRelay{
+        relay = new UdpRelay{
                 .udp_event = std::move(udp_event),
                 .tcp_conn = conn,
         };
         relay->event_arg = (SocketArg *) event_get_callback_arg(relay->udp_event.get());
+        relay->policy = listener->config.udp_client_policy;
+        if (relay->policy == S5UCP_FIRST_SOURCE_OWN_PROCESS && !own_udp_source_supported()) {
+            relay->policy = S5UCP_FIRST_SOURCE;
+        }
+        if (relay->policy != S5UCP_OWN_PROCESS) {
+            take_wanted_source(relay, conn->addr.dst);
+        }
         int r;
         khiter_t i = kh_put(udp_relays_by_id, listener->udp_relays.get(), conn->id, &r);
         kh_value(listener->udp_relays, i) = relay;
@@ -1022,19 +1070,77 @@ static bool complete_udp_association(Socks5Listener *listener, Connection *conn)
     if (error.code != 0) {
         log_conn(listener, conn->id, conn->proto, err, "Failed to send socks reply: {} ({})",
                 safe_to_string_view(error.text), error.code);
-        terminate_udp_association(listener, conn, error);
+        if (has_event) {
+            terminate_udp_association(listener, conn, error);
+        }
     } else if (has_event) {
+        // The association lasts exactly as long as the control connection
         tcp_socket_set_timeout(conn->socket.get(), Millis{});
         tcp_socket_set_read_enabled(conn->socket.get(), true);
-        log_conn(listener, conn->id, 0, dbg, "UDP association started on port {}...", bound_addr.port());
+        log_conn(listener, conn->id, 0, dbg, "UDP association started on {}, taking datagrams from {}", bound_addr,
+                describe_udp_client(relay));
     }
 
     return error.code == 0 && has_event;
 }
 
+// Checked on every datagram before it is parsed: whether `src` (unmapped) is, or may become, the client.
+static bool udp_source_may_be_client(const UdpRelay *relay, const SocketAddress &src) {
+    if (!src.is_loopback()) {
+        return false;
+    }
+    if (relay->client.has_value()) {
+        return same_endpoint(*relay->client, src);
+    }
+    if (relay->wanted_source.has_value() && !same_host(*relay->wanted_source, src)) {
+        return false;
+    }
+    if (relay->wanted_port != 0 && src.port() != relay->wanted_port) {
+        return false;
+    }
+    return true;
+}
+
+// Whether a well-formed datagram from `src` (unmapped), which passed `udp_source_may_be_client`, may open a
+// new flow. Under the first-source policies the first source admitted becomes the client of the association.
+static bool udp_admit_source(Socks5Listener *listener, UdpRelay *relay, const SocketAddress &src) {
+    // Enough for a burst of strays; past it a flood of fake sources costs nothing but a comparison
+    static constexpr size_t MAX_FAILED_OWNER_CHECKS = 32;
+
+    if (relay->policy != S5UCP_OWN_PROCESS && relay->client.has_value()) {
+        return true; // the client itself, checked when it was bound
+    }
+
+    if (relay->policy != S5UCP_FIRST_SOURCE && own_udp_source_supported()) {
+        if (relay->failed_owner_checks >= MAX_FAILED_OWNER_CHECKS) {
+            ++relay->foreign_datagrams;
+            return false;
+        }
+        if (!own_udp_source(src.c_sockaddr(), event_get_fd(relay->udp_event.get()))) {
+            ++relay->failed_owner_checks;
+            ++relay->foreign_datagrams;
+            log_conn(listener, relay->tcp_conn->id, 0, dbg, "Dropped a datagram from {}: not a socket of this process",
+                    src);
+            if (relay->failed_owner_checks == MAX_FAILED_OWNER_CHECKS) {
+                log_conn(listener, relay->tcp_conn->id, 0, warn,
+                        "Too many foreign sources, the association takes no new ones any more");
+            }
+            return false;
+        }
+    }
+
+    if (relay->policy != S5UCP_OWN_PROCESS) {
+        relay->client = src;
+        log_conn(listener, relay->tcp_conn->id, 0, dbg, "UDP association bound to {}", src);
+    }
+    return true;
+}
+
+// `src` is the source as it came; `client_src` is the same, unmapped
 static int process_udp_header(Socks5Listener *listener, UdpRelay *relay, const uint8_t *data, size_t length,
-        const SocketAddress &src, Connection **out_conn) {
+        const SocketAddress &src, const SocketAddress &client_src, Connection **out_conn) {
     if (length < sizeof(Socks5UdpHeader)) {
+        ++relay->malformed_datagrams;
         return 0;
     }
 
@@ -1042,18 +1148,21 @@ static int process_udp_header(Socks5Listener *listener, UdpRelay *relay, const u
     const int64_t addr_len =
             addr_length_from_request((Socks5AddressType) req->atyp, req->dst_addr, length - sizeof(Socks5UdpHeader));
     if (addr_len < 0 || length < sizeof(Socks5UdpHeader) + addr_len + 2) {
+        ++relay->malformed_datagrams;
         return 0;
     }
 
 #if STRICT_MODE == 1
     if (req->rsv != 0) {
         dbglog(g_logger, "Got non-zero reserved bytes on UDP relaying connection");
+        ++relay->malformed_datagrams;
         return -1;
     }
 #endif
 
     if (req->frag != 0) {
         dbglog(g_logger, "UDP reassembling isn't supported");
+        ++relay->malformed_datagrams;
         return -1;
     }
 
@@ -1064,6 +1173,7 @@ static int process_udp_header(Socks5Listener *listener, UdpRelay *relay, const u
     case S5AT_DOMAINNAME:
     default:
         dbglog(g_logger, "Got unknown or unsupported address type: {}", (int) req->atyp);
+        ++relay->malformed_datagrams;
         return false;
     }
 
@@ -1078,6 +1188,9 @@ static int process_udp_header(Socks5Listener *listener, UdpRelay *relay, const u
     key.dst = dst_addr_from_request((Socks5AddressType) req->atyp, req->dst_addr);
     khiter_t i = kh_get(connections_by_addr, relay->connections_by_addr.get(), &key);
     if (i == kh_end(relay->connections_by_addr)) {
+        if (!udp_admit_source(listener, relay, client_src)) {
+            return -1;
+        }
         udp_conn = new Connection{};
         listener->handler.func(listener->handler.arg, SOCKS5L_EVENT_GENERATE_CONN_ID, &udp_conn->id);
         udp_conn->addr = key;
@@ -1144,9 +1257,17 @@ static void udp_event_handler(evutil_socket_t fd, short what, void *arg) {
 
         if (r > 0) {
             buffer = {buffer.data(), size_t(r)};
+            SocketAddress source(src);
+            SocketAddress client_source = unmapped(source);
+            if (!udp_source_may_be_client(relay, client_source)) {
+                // Silently: a stranger learns nothing, not even that the relay is there
+                ++relay->foreign_datagrams;
+                log_conn(listener, tcp_conn->id, 0, trace, "Dropped a datagram from {}: not the client", source);
+                return;
+            }
             Connection *conn = nullptr;
             int processed_bytes =
-                    process_udp_header(listener, relay, buffer.data(), buffer.size(), SocketAddress(src), &conn);
+                    process_udp_header(listener, relay, buffer.data(), buffer.size(), source, client_source, &conn);
             if (processed_bytes > 0) {
                 buffer.remove_prefix(processed_bytes);
                 handle_udp_read(listener, conn, buffer.data(), buffer.size());
@@ -1172,6 +1293,10 @@ static void terminate_udp_association(Socks5Listener *listener, Connection *tcp_
 
     uint32_t tcp_id = tcp_conn->id;
     UdpRelay *udp_relay = kh_value(listener->udp_relays, kh_get(udp_relays_by_id, listener->udp_relays.get(), tcp_id));
+    if (udp_relay->foreign_datagrams != 0 || udp_relay->malformed_datagrams != 0) {
+        log_conn(listener, tcp_id, 0, dbg, "UDP association dropped {} foreign and {} malformed datagrams",
+                udp_relay->foreign_datagrams, udp_relay->malformed_datagrams);
+    }
 
     Socks5ConnectionClosedEvent event = {0, error};
 

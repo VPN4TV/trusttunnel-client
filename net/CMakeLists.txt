@@ -20,6 +20,7 @@ set(SOURCE_FILES
         ${NET_SOURCE_DIR}/http2.cpp
         ${NET_SOURCE_DIR}/utils.cpp
         ${NET_SOURCE_DIR}/socks5_listener.cpp
+        ${NET_SOURCE_DIR}/own_udp_source.cpp
         ${NET_SOURCE_DIR}/dns_manager.cpp
         ${NET_SOURCE_DIR}/socket_manager.cpp
         ${NET_SOURCE_DIR}/network_manager.cpp
@@ -122,3 +123,4 @@ add_unit_test(test_dns_utils "${TEST_DIR}" "${TEST_EXTRA_INCLUDES}" TRUE TRUE)
 add_unit_test(test_tls_serialize "${TEST_DIR}" "${TEST_EXTRA_INCLUDES}" TRUE TRUE)
 add_unit_test(test_net_utils "${TEST_DIR}" "${TEST_EXTRA_INCLUDES}" TRUE TRUE)
 add_unit_test(test_network_manager "${TEST_DIR}" "${TEST_EXTRA_INCLUDES}" TRUE TRUE)
+add_unit_test(test_socks5_listener "${TEST_DIR}" "${TEST_EXTRA_INCLUDES}" TRUE TRUE)

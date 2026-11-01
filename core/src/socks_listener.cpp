@@ -107,8 +107,9 @@ static void destroy_cloned_config(VpnSocksListenerConfig *config) {
 }
 // NOLINTEND(cppcoreguidelines-no-malloc,hicpp-no-malloc)
 
-SocksListener::SocksListener(const VpnSocksListenerConfig *config)
-        : m_config(clone_config(config)) {
+SocksListener::SocksListener(const VpnSocksListenerConfig *config, Socks5UdpClientPolicy udp_client_policy)
+        : m_config(clone_config(config))
+        , m_udp_client_policy(udp_client_policy) {
 }
 
 SocksListener::~SocksListener() {
@@ -132,6 +133,7 @@ ClientListener::InitResult SocksListener::init(VpnClient *vpn, ClientHandler han
             .read_threshold = 0,
             .username = safe_to_string_view(m_config.username),
             .password = safe_to_string_view(m_config.password),
+            .udp_client_policy = m_udp_client_policy,
     };
 
     if (this->vpn->tmp_files_base_path.has_value()) {

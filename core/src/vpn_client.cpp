@@ -392,7 +392,9 @@ static VpnError start_dns_proxy_listener(VpnClient *self) {
             .username = vpn_client::DNS_PROXY_LISTENER_USERNAME.data(),
             .password = password.c_str(),
     };
-    self->dns_proxy_listener = std::make_unique<SocksListener>(&dns_listener_config);
+    // The DNS proxy lives in this process, sends each query from a socket of its own and names the
+    // listener's address in UDP ASSOCIATE: its relays take any socket of this process, nothing else.
+    self->dns_proxy_listener = std::make_unique<SocksListener>(&dns_listener_config, S5UCP_OWN_PROCESS);
     if (self->dns_proxy_listener->init(self, {&dns_proxy_listener_handler, self})
             != ClientListener::InitResult::SUCCESS) {
         return {VPN_EC_INVALID_SETTINGS, "Failed to initialize DNS proxy listener"};

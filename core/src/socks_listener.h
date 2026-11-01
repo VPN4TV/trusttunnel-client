@@ -11,7 +11,25 @@ namespace ag {
 
 class SocksListener : public ClientListener {
 public:
-    explicit SocksListener(const VpnSocksListenerConfig *config);
+    /**
+     * Whom the UDP relays of a listener serving other programs take datagrams from, on this platform.
+     *
+     * VPN4TV: on Android the SOCKS listener only ever serves a client in this same process (sing-box, over
+     * the JNI's SOCKS mode; AdGuard's own app runs the TUN), so its relays take only our own sockets and no
+     * other app can win an association by sending first. Elsewhere the client is another process.
+     */
+    static constexpr Socks5UdpClientPolicy DEFAULT_UDP_CLIENT_POLICY =
+#ifdef __ANDROID__
+            S5UCP_FIRST_SOURCE_OWN_PROCESS;
+#else
+            S5UCP_FIRST_SOURCE;
+#endif
+
+    /**
+     * @param udp_client_policy whom the relays of UDP associations take datagrams from
+     */
+    explicit SocksListener(
+            const VpnSocksListenerConfig *config, Socks5UdpClientPolicy udp_client_policy = DEFAULT_UDP_CLIENT_POLICY);
     ~SocksListener() override;
 
     SocksListener(const SocksListener &) = delete;
@@ -29,6 +47,7 @@ private:
     Socks5Listener *m_socks5_listener = nullptr;
     std::set<event_loop::AutoTaskId> m_deferred_tasks;
     VpnSocksListenerConfig m_config = {};
+    Socks5UdpClientPolicy m_udp_client_policy = DEFAULT_UDP_CLIENT_POLICY;
 
     ag::Logger m_log{"SOCKS_LISTENER"};
 

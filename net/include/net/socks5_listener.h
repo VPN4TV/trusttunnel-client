@@ -89,6 +89,37 @@ enum Socks5ConnectResult {
     S5LCR_UNREACHABLE,
 };
 
+/**
+ * Whom the relay of a UDP association takes datagrams from.
+ *
+ * UDP carries no password, so whatever the TCP side checked, the relay itself has to tell its client from
+ * any other program on the host. In every policy the relay lives on the loopback address the client reached
+ * (an association asked for over any other address is refused) and only for as long as the control
+ * connection; datagrams from sources off the loopback, or from anybody the policy does not admit, are
+ * dropped without a word.
+ */
+enum Socks5UdpClientPolicy {
+    /**
+     * One source per association: the address the UDP ASSOCIATE request names, when it is a concrete
+     * loopback address with a port (just the port, when the address is unspecified); otherwise the first
+     * loopback source that sends a well-formed datagram. A loopback address with port 0 does not name a
+     * source: sing-box writes the destination of its first datagram there, with the port zeroed.
+     */
+    S5UCP_FIRST_SOURCE = 0,
+    /**
+     * As `S5UCP_FIRST_SOURCE`, and that source must also be a UDP socket of this very process, so no other
+     * program can take the association by sending first. For a listener whose clients all live in the same
+     * process.
+     */
+    S5UCP_FIRST_SOURCE_OWN_PROCESS,
+    /**
+     * Any number of sources, each of which must be a UDP socket of this very process; the address in the
+     * request is not looked at. For in-process clients that send from a socket per query and name something
+     * else in the request (the DNS proxy names the address of the listener itself).
+     */
+    S5UCP_OWN_PROCESS,
+};
+
 struct Socks5ListenerConfig {
     /** Event loop */
     VpnEventLoop *ev_loop;
@@ -119,6 +150,12 @@ struct Socks5ListenerConfig {
      * Must be set if `username` is set.
      */
     std::string_view password;
+    /**
+     * Whom the relays of UDP associations take datagrams from (see `Socks5UdpClientPolicy`).
+     * Where a process cannot list its own sockets (Windows), the policies that need it fall back to
+     * `S5UCP_FIRST_SOURCE` and to any loopback source respectively.
+     */
+    Socks5UdpClientPolicy udp_client_policy;
 };
 
 /**
