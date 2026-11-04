@@ -19,6 +19,10 @@ NAME=VPN4TVTrustTunnel
 SLICES=("$@")
 [ ${#SLICES[@]} -eq 0 ] && SLICES=(ios iphonesimulator tvos appletvsimulator macos)
 
+# rustup's cargo, which honours rust-toolchain.toml and has the Apple targets; a
+# Homebrew cargo ahead of it on PATH has no std for iOS or tvOS.
+export PATH="$HOME/.cargo/bin:$PATH"
+
 if [ -f "$HERE/../../../.ttbuild-env/bin/activate" ]; then
   # shellcheck disable=SC1091
   source "$HERE/../../../.ttbuild-env/bin/activate"
