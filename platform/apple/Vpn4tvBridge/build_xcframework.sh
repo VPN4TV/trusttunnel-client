@@ -45,7 +45,7 @@ build_slice() {  # build_slice <os> <arch>
     -DCMAKE_BUILD_TYPE="$BUILD_TYPE" \
     -DCMAKE_CXX_FLAGS="-stdlib=libc++" \
     -DTARGET_OS="$os" -DCMAKE_OSX_ARCHITECTURES="$arch" -DCMAKE_OSX_SYSROOT="$sysroot" \
-    "${extra[@]}"
+    ${extra[@]+"${extra[@]}"}
   ninja -C "$dir" -j "$JOBS" "$NAME"
 }
 
