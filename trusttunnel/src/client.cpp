@@ -96,7 +96,11 @@ Error<TrustTunnelClient::ConnectResultError> TrustTunnelClient::set_system_dns()
     if (!vpn_network_manager_update_system_dns(std::move(result.value()))) {
         return make_error(ConnectResultError{}, "Failed to update DNS servers");
     }
-#elif !defined(__ANDROID__)
+#elif !defined(__ANDROID__) && !defined(VPN4TV_IN_PROCESS_BRIDGE)
+    // VPN4TV_IN_PROCESS_BRIDGE (the Apple framework, a bridge inside the app's
+    // network extension): like Android, the app sets the system DNS servers
+    // itself (a dead end, so the library's own unauthenticated DNS proxy answers
+    // nothing), and they must not be replaced here at connect.
     Result<SystemDnsServers, RetrieveSystemDnsError> result = utils::retrieve_system_dns_servers();
     if (result.has_error()) {
         return make_error(ConnectResultError{}, AG_FMT("Failed to collect DNS servers: {}", result.error()->str()));
@@ -294,8 +298,8 @@ Error<TrustTunnelClient::ConnectResultError> TrustTunnelClient::connect_to_serve
                             .anti_dpi = m_config.location.anti_dpi,
                     },
     };
-#ifdef __ANDROID__
-    // On Android the client is a bridge that lives as long as the app's VPN: a first connect that
+#if defined(__ANDROID__) || defined(VPN4TV_IN_PROCESS_BRIDGE)
+    // On Android (and in the Apple framework, VPN4TV_IN_PROCESS_BRIDGE) the client is a bridge that lives as long as the app's VPN: a first connect that
     // fails (the network not up yet at boot, the endpoint briefly down) goes on as a recovery, with
     // its backoff, instead of a dead client after five quick attempts. Fatal errors still stop it.
     parameters.retry_info.policy = VPN_CRP_FALL_INTO_RECOVERY;

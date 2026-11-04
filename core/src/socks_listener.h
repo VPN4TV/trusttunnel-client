@@ -19,7 +19,7 @@ public:
      * other app can win an association by sending first. Elsewhere the client is another process.
      */
     static constexpr Socks5UdpClientPolicy DEFAULT_UDP_CLIENT_POLICY =
-#ifdef __ANDROID__
+#if defined(__ANDROID__) || defined(VPN4TV_IN_PROCESS_BRIDGE)
             S5UCP_FIRST_SOURCE_OWN_PROCESS;
 #else
             S5UCP_FIRST_SOURCE;

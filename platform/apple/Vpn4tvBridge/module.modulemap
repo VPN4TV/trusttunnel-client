@@ -1,0 +1,4 @@
+framework module VPN4TVTrustTunnel {
+    umbrella header "VTTrustTunnelClient.h"
+    export *
+}
