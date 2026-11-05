@@ -319,6 +319,17 @@ std::optional<TrustTunnelConfig> TrustTunnelConfig::build_config(const toml::tab
         }
     }
 
+    if (const auto *x = config["system_dns_servers"].as_array(); x != nullptr) {
+        std::vector<std::string> servers;
+        servers.reserve(x->size());
+        for (const auto &a : *x) {
+            if (std::optional addr = a.value<std::string_view>(); addr.has_value() && !addr->empty()) {
+                servers.emplace_back(addr.value());
+            }
+        }
+        result.system_dns_servers = std::move(servers);
+    }
+
     const toml::table *endpoint_config = config["endpoint"].as_table();
     if (endpoint_config == nullptr) {
         errlog(g_logger, "Endpoint configuration is not a table: {}", streamable_to_string(config["endpoint"]));

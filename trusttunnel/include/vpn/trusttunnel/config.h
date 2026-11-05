@@ -68,6 +68,11 @@ struct TrustTunnelConfig {
     std::string exclusions;
     std::optional<std::string> ssl_session_storage_path;
     std::vector<std::string> legacy_dns_upstreams;
+    /// VPN4TV: the system DNS servers the library's system DNS proxy forwards to, in place
+    /// of the machine's own. The app embedding the client sets a dead end ("127.0.0.1:9"),
+    /// as Android and Apple do through setSystemDnsServers: that proxy listens on loopback
+    /// with no credentials, so any local process could resolve through it.
+    std::optional<std::vector<std::string>> system_dns_servers;
     Location location;
     Listener listener;
 

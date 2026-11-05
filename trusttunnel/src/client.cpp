@@ -84,6 +84,20 @@ bool TrustTunnelClient::process_client_packets(VpnPackets packets) {
 }
 
 Error<TrustTunnelClient::ConnectResultError> TrustTunnelClient::set_system_dns() {
+    // VPN4TV: servers given in the config (system_dns_servers) replace the
+    // machine's on every platform, so the CLI can be dead-ended as the
+    // embedded library is on Android and Apple.
+    if (m_config.system_dns_servers.has_value()) {
+        SystemDnsServers servers;
+        servers.main.reserve(m_config.system_dns_servers->size());
+        for (const std::string &address : *m_config.system_dns_servers) {
+            servers.main.emplace_back(SystemDnsServer{.address = address});
+        }
+        if (!vpn_network_manager_update_system_dns(std::move(servers))) {
+            return make_error(ConnectResultError{}, "Failed to update DNS servers");
+        }
+        return {};
+    }
 #ifdef _WIN32
     uint32_t if_index = vpn_win_detect_active_if();
     if (if_index == 0) {

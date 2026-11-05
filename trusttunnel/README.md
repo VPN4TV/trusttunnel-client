@@ -110,6 +110,7 @@ The configuration file uses TOML format. Below are all available settings.
 | `exclusions_scannable_ports` | string | `"443,80,8080,8008,853"` | Comma-separated list of ports considered scannable for domain extraction and exclusion matching. Supports ranges, e.g. `443,80,8080:8090,853`. Empty uses the default list |
 | `exclusions` | array[string] | `[]` | Domains/IPs to route specially based on `vpn_mode` |
 | `dns_upstreams` | array[string] | `[]` | **Legacy.** Kept only for backward compatibility with old configs; prefer `[endpoint].dns_upstreams` instead |
+| `system_dns_servers` | array[string] | the machine's | VPN4TV: servers the system DNS proxy forwards to instead of the machine's ones. `["127.0.0.1:9"]` dead-ends it, so a local process cannot resolve through the tunnel by way of that proxy |
 
 ### Endpoint Settings (`[endpoint]`)
 
