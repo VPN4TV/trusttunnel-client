@@ -808,7 +808,15 @@ void conn_process_result(PingConn *conn, VpnError *error) {
                 ping->inprogress_shortcut.begin(), ping->inprogress_shortcut.end(), [&](const PingConn &conn_ref) {
                     return std::addressof(conn_ref) == conn;
                 });
-        assert(it != ping->inprogress_shortcut.end());
+        if (it == ping->inprogress_shortcut.end()) {
+            // A result for a connection that is not in progress: its round has timed out, or its result
+            // is already taken. There is nothing to move, and a release build has no `assert` to stop
+            // here: splicing the end of `inprogress_shortcut` puts that list's own head into
+            // `done_shortcut`, and `do_prepare` then destroys it as a connection.
+            log_ping(ping, dbg, "Round {}: result for a connection that is not in progress, ignored",
+                    ping->rounds_started);
+            return;
+        }
     }
 
     if (error) {
