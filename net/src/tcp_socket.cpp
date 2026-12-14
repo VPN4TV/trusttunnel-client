@@ -6,8 +6,16 @@
 #include <cstddef>
 #include <cstring>
 #include <list>
+#include <utility>
 #include <variant>
 #include <vector>
+
+#if defined(__linux__)
+// Not <netinet/tcp.h>: with musl the two define the same names differently, and this file needs this one's tcp_info.
+#include <linux/tcp.h>
+#elif defined(_WIN32)
+#include <mstcpip.h>
+#endif
 
 #include <event2/buffer.h>
 #include <event2/bufferevent.h>
@@ -696,6 +704,61 @@ VpnError tcp_socket_acquire_fd(TcpSocket *socket, evutil_socket_t fd) {
 
 evutil_socket_t tcp_socket_get_fd(const TcpSocket *socket) {
     return bufferevent_getfd(socket->bev);
+}
+
+bool tcp_socket_set_keepalive(TcpSocket *socket, Secs idle, Secs interval, int probes) {
+    evutil_socket_t fd = (socket->bev != nullptr) ? bufferevent_getfd(socket->bev) : EVUTIL_INVALID_SOCKET;
+    if (fd == EVUTIL_INVALID_SOCKET) {
+        log_sock(socket, warn, "No descriptor to turn keepalive on");
+        return false;
+    }
+
+#ifdef _WIN32
+    struct tcp_keepalive values = {};
+    values.onoff = 1;
+    values.keepalivetime = ULONG(std::chrono::duration_cast<Millis>(idle).count());
+    values.keepaliveinterval = ULONG(std::chrono::duration_cast<Millis>(interval).count());
+    DWORD returned = 0;
+    if (0 != WSAIoctl(fd, SIO_KEEPALIVE_VALS, &values, sizeof(values), nullptr, 0, &returned, nullptr, nullptr)) {
+        int error = evutil_socket_geterror(fd);
+        log_sock(socket, warn, "Failed to turn keepalive on: ({}) {}", error, evutil_socket_error_to_string(error));
+        return false;
+    }
+#ifdef TCP_KEEPCNT
+    // Windows 10 1703 and later; older ones keep 10 probes.
+    DWORD count = DWORD(probes);
+    setsockopt(fd, IPPROTO_TCP, TCP_KEEPCNT, (char *) &count, sizeof(count));
+#endif
+#else // _WIN32
+    int on = 1;
+    if (0 != setsockopt(fd, SOL_SOCKET, SO_KEEPALIVE, &on, sizeof(on))) {
+        int error = evutil_socket_geterror(fd);
+        log_sock(socket, warn, "Failed to turn keepalive on: ({}) {}", error, evutil_socket_error_to_string(error));
+        return false;
+    }
+#ifdef __MACH__
+    constexpr int IDLE_OPTION = TCP_KEEPALIVE;
+#else
+    constexpr int IDLE_OPTION = TCP_KEEPIDLE;
+#endif
+    const std::pair<int, int> options[] = {
+            {IDLE_OPTION, int(idle.count())},
+            {TCP_KEEPINTVL, int(interval.count())},
+            {TCP_KEEPCNT, probes},
+    };
+    for (auto [option, value] : options) {
+        if (0 != setsockopt(fd, IPPROTO_TCP, option, &value, sizeof(value))) {
+            // The probes are on with the system's own timing (2 hours of silence on most): of no use here.
+            int error = evutil_socket_geterror(fd);
+            log_sock(socket, warn, "Failed to set keepalive option {}: ({}) {}", option, error,
+                    evutil_socket_error_to_string(error));
+            return false;
+        }
+    }
+#endif // _WIN32
+
+    log_sock(socket, dbg, "Keepalive: idle={}s interval={}s probes={}", idle.count(), interval.count(), probes);
+    return true;
 }
 
 static struct timeval get_next_timeout_ts(const TcpSocket *sock) {

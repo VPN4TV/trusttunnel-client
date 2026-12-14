@@ -24,6 +24,17 @@ namespace ag {
 
 static constexpr size_t HTTP2_STREAM_INITIAL_WINDOW_SIZE = 131072; // Chrome constant
 
+// Keepalive probes on the connection to the endpoint. A session that carries nothing sends nothing,
+// and a NAT on the way forgets a silent connection within minutes without telling either side
+// (between 5 and 8.5 minutes on a home network, 2026-12-13: the endpoint still held the connection
+// and heard none of the client's packets). The next request then waited the whole health check
+// timeout and failed before the client reconnected. The probes keep the path in use and, when it
+// is gone all the same, end the session while nobody waits for it: 45 s of silence, then 3 probes
+// 10 s apart. An HTTP/3 session needs none of it: it sends its own packets when idle.
+static constexpr Secs ENDPOINT_KEEPALIVE_IDLE{45};
+static constexpr Secs ENDPOINT_KEEPALIVE_INTERVAL{10};
+static constexpr int ENDPOINT_KEEPALIVE_PROBES = 3;
+
 enum Http2Upstream::TcpConnection::Flag : int {
     TCF_READ_ENABLED,  // `SERVER_EVENT_READ` can be raised
     TCF_STREAM_CLOSED, // stream closed gracefully, but we're waiting until all data is sent
@@ -360,6 +371,8 @@ void Http2Upstream::net_handler(void *arg, TcpSocketEvent what, void *data) {
     switch (what) {
     case TCP_SOCKET_EVENT_CONNECTED: {
         tcp_socket_set_timeout(upstream->m_socket.get(), Millis{});
+        tcp_socket_set_keepalive(upstream->m_socket.get(), ENDPOINT_KEEPALIVE_IDLE, ENDPOINT_KEEPALIVE_INTERVAL,
+                ENDPOINT_KEEPALIVE_PROBES);
 
         if (auto alpn = tcp_socket_get_selected_alpn(upstream->m_socket.get()); alpn != "h2") {
             log_upstream(upstream, dbg, "Unexpected protocol is selected by server: {}", alpn);
