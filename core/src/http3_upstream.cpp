@@ -626,10 +626,17 @@ void Http3Upstream::socket_handler(void *arg, UdpSocketEvent what, void *data) {
         if (!upstream->m_h3_client || upstream->m_state != H3US_ESTABLISHED) {
             log_upstream(upstream, dbg, "UDP socket timed out, closing session");
             upstream->close_session_inner();
-        } else {
-            // ACK-eliciting on idle: let ngtcp2 handle it
-            upstream->m_h3_client->handle_expiry();
-            upstream->m_h3_client->flush();
+        } else if (!upstream->m_health_check_info.has_value() && !upstream->vpn->tunnel->sleeping) {
+            // The session has carried nothing for `timeout`. Nothing here made the peer answer before:
+            // handle_expiry() sends no packet by itself (no keepalive is set in the QUIC library), so both
+            // ends dropped the connection silently once it had been quiet for the idle timeout
+            // (`m_max_idle_timeout`, 74 s by default), and the next request waited the whole health check
+            // timeout and failed before the client reconnected (2026-12-14: a request after 90 s of silence
+            // failed that way, after 60 s it went through). A health check is a request the endpoint
+            // answers: it keeps both ends and the NAT on the way in use, and a path that is gone is found
+            // here, while nobody waits. Not while the device sleeps: nothing is asked of the endpoint then.
+            log_upstream(upstream, dbg, "Idle, checking the session to keep it in use");
+            upstream->do_health_check();
         }
         break;
     }
