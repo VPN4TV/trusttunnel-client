@@ -166,6 +166,19 @@ SSL *tcp_socket_get_ssl(TcpSocket *socket);
 void tcp_socket_set_timeout(TcpSocket *socket, Millis x);
 
 /**
+ * Turn on TCP keepalive probes for a connected socket: the system sends an empty segment after
+ * `idle` without traffic, then every `interval`, and reports the connection dead (an error event)
+ * after `probes` of them went unanswered. Nothing of it is seen by the peer's application.
+ * @param socket socket
+ * @param idle time without traffic before the first probe
+ * @param interval time between probes that were not answered
+ * @param probes number of unanswered probes that ends the connection
+ *               (Windows older than 10 1703 keeps its own number, 10)
+ * @return true if the probes were turned on
+ */
+bool tcp_socket_set_keepalive(TcpSocket *socket, Secs idle, Secs interval, int probes);
+
+/**
  * Make socket to support both ipv4 and ipv6 connections
  * @param fd file descriptor
  * @return 0 in case of success, non-zero value otherwise
