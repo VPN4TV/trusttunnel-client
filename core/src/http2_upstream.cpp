@@ -2,6 +2,7 @@
 
 #include <cassert>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 #include <event2/util.h>
@@ -34,6 +35,14 @@ static constexpr size_t HTTP2_STREAM_INITIAL_WINDOW_SIZE = 131072; // Chrome con
 static constexpr Secs ENDPOINT_KEEPALIVE_IDLE{45};
 static constexpr Secs ENDPOINT_KEEPALIVE_INTERVAL{10};
 static constexpr int ENDPOINT_KEEPALIVE_PROBES = 3;
+
+// The probes do not count for the endpoint: it closes a client's connection that has carried no
+// request for its own limit (client_listener_timeout_secs, 600 s by default), and with the path
+// kept open the client heard of it and reconnected every ten minutes of silence (2026-12-14, a
+// test endpoint and two production ones, each time 600 s after the last request). A health check
+// is a request and starts that limit anew. The session is looked at every 240 s and checked if the
+// endpoint has sent nothing since the last look, so a silent one is checked within 480 s.
+static constexpr Secs ENDPOINT_IDLE_CHECK_PERIOD{240};
 
 enum Http2Upstream::TcpConnection::Flag : int {
     TCF_READ_ENABLED,  // `SERVER_EVENT_READ` can be raised
@@ -383,6 +392,8 @@ void Http2Upstream::net_handler(void *arg, TcpSocketEvent what, void *data) {
         log_upstream(upstream, dbg, "Established TCP connection to endpoint successfully");
         if (upstream->establish_http_session()) {
             tcp_socket_set_read_enabled(upstream->m_socket.get(), true);
+            upstream->m_received_since_idle_check = true;
+            upstream->schedule_idle_check();
             upstream->handler.func(upstream->handler.arg, SERVER_EVENT_SESSION_OPENED, nullptr);
         } else {
             upstream->close_session_inner(VpnError{VPN_EC_ERROR, "Failed to initiate HTTP2 session"});
@@ -415,6 +426,8 @@ void Http2Upstream::net_handler(void *arg, TcpSocketEvent what, void *data) {
                 upstream->close_session_inner(VpnError{VPN_EC_ERROR, nghttp2_strerror(r)});
                 break;
             }
+
+            upstream->m_received_since_idle_check = true;
 
             // Data receival indicates that the connection is alive.
             // Cancelling the health check now should reduce the probability
@@ -575,6 +588,7 @@ void Http2Upstream::close_session() {
     log_upstream(this, dbg, "...");
 
     m_closing = true;
+    m_idle_check_task_id.reset();
 
     std::vector<uint64_t> remaining_connections;
     remaining_connections.reserve(m_tcp_connections.size());
@@ -966,6 +980,30 @@ void Http2Upstream::handle_wake() {
 
 int Http2Upstream::kex_group_nid() const {
     return tcp_socket_get_kex_group_nid(m_socket.get());
+}
+
+void Http2Upstream::schedule_idle_check() {
+    m_idle_check_task_id = event_loop::schedule(this->vpn->parameters.ev_loop,
+            {
+                    this,
+                    [](void *arg, TaskId) {
+                        auto *self = (Http2Upstream *) arg;
+                        self->m_idle_check_task_id.release();
+                        if (self->m_session == nullptr) {
+                            return;
+                        }
+                        // Not while the device sleeps (nothing is asked of the endpoint then) and not on top
+                        // of a check that is under way. A failed check closes this session like any error on
+                        // it: the client reconnects if it was the only one.
+                        if (!std::exchange(self->m_received_since_idle_check, false)
+                                && !self->m_health_check_info.has_value() && !self->vpn->tunnel->sleeping) {
+                            log_upstream(self, dbg, "Idle, checking the session so that the endpoint keeps it");
+                            self->do_health_check(/*need_result=*/false);
+                        }
+                        self->schedule_idle_check();
+                    },
+            },
+            ENDPOINT_IDLE_CHECK_PERIOD);
 }
 
 void Http2Upstream::report_health_check_error(bool need_result, ag::VpnError error) {

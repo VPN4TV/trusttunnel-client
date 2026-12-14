@@ -63,6 +63,10 @@ private:
     HttpIcmpMultiplexer m_icmp_mux;
     std::string m_credentials;
     std::optional<HealthCheckInfo> m_health_check_info;
+    /** The periodic look at an idle session, see `schedule_idle_check()` */
+    event_loop::AutoTaskId m_idle_check_task_id;
+    /** Whether the endpoint has sent anything since the last look */
+    bool m_received_since_idle_check = false;
     // It is not safe to reset the stream inside http_session_input() callback,
     // because it may still be used by nghttp2 internals, so collect them here.
     std::vector<uint32_t> m_streams_to_reset;
@@ -118,6 +122,11 @@ private:
     static int send_data_callback(ServerUpstream *upstream, uint64_t stream_id, U8View data);
     static void consume_callback(ServerUpstream *upstream, uint64_t stream_id, size_t size);
     void report_health_check_error(bool need_result, VpnError error);
+    /**
+     * Look at the session once in a while and issue a health check if the endpoint
+     * has sent nothing since the last look. Goes on until the session is closed.
+     */
+    void schedule_idle_check();
 };
 
 } // namespace ag
