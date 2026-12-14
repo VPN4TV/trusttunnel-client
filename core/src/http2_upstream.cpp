@@ -30,7 +30,7 @@ static constexpr size_t HTTP2_STREAM_INITIAL_WINDOW_SIZE = 131072; // Chrome con
 // and heard none of the client's packets). The next request then waited the whole health check
 // timeout and failed before the client reconnected. The probes keep the path in use and, when it
 // is gone all the same, end the session while nobody waits for it: 45 s of silence, then 3 probes
-// 10 s apart. An HTTP/3 session needs none of it: it sends its own packets when idle.
+// 10 s apart. An HTTP/3 session is kept by a health check on an idle socket instead (http3_upstream.cpp).
 static constexpr Secs ENDPOINT_KEEPALIVE_IDLE{45};
 static constexpr Secs ENDPOINT_KEEPALIVE_INTERVAL{10};
 static constexpr int ENDPOINT_KEEPALIVE_PROBES = 3;
