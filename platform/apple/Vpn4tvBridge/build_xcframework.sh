@@ -64,6 +64,16 @@ for slice in "${SLICES[@]}"; do
       ;;
     *)
       build_slice "$slice" arm64
+      # CMake's description of a framework names neither the platform nor the
+      # oldest system, and App Store Connect refuses such a package.
+      plist="$BUILD/$slice-arm64/$NAME.framework/Info.plist"
+      case "$slice" in
+        ios) os=iPhoneOS ;; iphonesimulator) os=iPhoneSimulator ;;
+        tvos) os=AppleTVOS ;; appletvsimulator) os=AppleTVSimulator ;;
+      esac
+      min=$(xcrun vtool -show-build "$BUILD/$slice-arm64/$NAME.framework/$NAME" | awk '$1 == "minos" {print $2; exit}')
+      plutil -replace MinimumOSVersion -string "$min" "$plist"
+      plutil -replace CFBundleSupportedPlatforms -json "[\"$os\"]" "$plist"
       FRAMEWORKS+=(-framework "$BUILD/$slice-arm64/$NAME.framework")
       ;;
   esac
